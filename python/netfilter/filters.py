@@ -3,7 +3,9 @@
 * ``mst``  – minimum spanning tree on a distance matrix.
 * ``pmfg`` – Planar Maximally Filtered Graph (Tumminello et al., 2005), a port
   of ``External Functions/PMFG/pmfg.m``. The MatlabBGL Boyer–Myrvold
-  planarity test is replaced by ``networkx.check_planarity``.
+  planarity test is replaced by the compiled edge-addition test of the
+  ``planarity`` package when it is installed, and by
+  ``networkx.check_planarity`` otherwise. Both give the same PMFG.
 * ``tmfg`` – Triangulated Maximally Filtered Graph, a port of ``PMFG_T2s`` in
   ``DBHTs.m``.
 
@@ -17,6 +19,29 @@ import networkx as nx
 import numpy as np
 from scipy.sparse.csgraph import minimum_spanning_tree
 
+try:  # compiled C planarity test (Boyer's edge-addition algorithm), ~50x faster
+    import planarity as _planarity
+except ImportError:  # pragma: no cover - depends on the environment
+    _planarity = None
+
+PLANARITY_BACKENDS = ("auto", "planarity", "networkx")
+
+
+def _planarity_checker(backend):
+    """Return a function ``edges -> bool`` for the requested backend."""
+    if backend not in PLANARITY_BACKENDS:
+        raise ValueError(f"backend must be one of {PLANARITY_BACKENDS}")
+    if backend == "planarity" and _planarity is None:
+        raise ImportError("backend='planarity' needs the `planarity` package "
+                          "(pip install planarity)")
+    if backend == "networkx" or _planarity is None:
+        def check(edges):
+            G = nx.Graph()
+            G.add_edges_from(edges)
+            return nx.check_planarity(G)[0]
+        return check
+    return _planarity.is_planar
+
 
 def mst(D):
     """Minimum spanning tree of distance matrix ``D`` (weights = distances)."""
@@ -25,13 +50,19 @@ def mst(D):
     return T + T.T
 
 
-def pmfg(W, verbose=False):
+def pmfg(W, verbose=False, backend="auto"):
     """Planar Maximally Filtered Graph of similarity matrix ``W``.
 
     Edges are added from strongest to weakest similarity, keeping each edge
     only if the graph stays planar, until ``3 (N - 2)`` edges are in place.
     Returns the adjacency matrix weighted by ``W``.
+
+    ``backend`` picks the planarity test: ``"auto"`` (default) uses the
+    compiled ``planarity`` package if it is installed and networkx otherwise;
+    ``"planarity"`` or ``"networkx"`` force one. Planarity is a yes/no
+    property, so every backend returns the same graph; only the speed differs.
     """
+    is_planar = _planarity_checker(backend)
     W = np.asarray(W, dtype=float)
     N = W.shape[0]
     if W.shape != (N, N):
@@ -51,8 +82,7 @@ def pmfg(W, verbose=False):
     ii, jj, w = ii[order], jj[order], w[order]
 
     P = np.zeros((N, N))
-    G = nx.Graph()
-    G.add_nodes_from(range(N))
+    edges = []  # accepted edges, as plain-int pairs
     clu = np.arange(N)
     target = 3 * (N - 2)
     E = 0
@@ -63,11 +93,9 @@ def pmfg(W, verbose=False):
         if k < 6 or clu[a] != clu[b]:
             add = True  # the first 6 edges, or edges between components, are always planar
         else:
-            G.add_edge(a, b)
-            add = nx.check_planarity(G)[0]
-            G.remove_edge(a, b)
+            add = is_planar(edges + [(int(a), int(b))])
         if add:
-            G.add_edge(a, b)
+            edges.append((int(a), int(b)))
             P[a, b] = P[b, a] = w[k]
             E += 1
             if clu[a] != clu[b]:

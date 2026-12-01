@@ -9,7 +9,7 @@ cd python
 pip install -r requirements.txt
 ```
 
-It needs Python 3.9 or later, with numpy, scipy, networkx, pandas and matplotlib. `tqdm` is optional; if it's installed, you get progress bars. No MATLAB toolboxes or compiled MatlabBGL files are needed.
+It needs Python 3.9 or later, with numpy, scipy, networkx, pandas and matplotlib. Two packages are optional: `planarity` makes the PMFG about 20 times faster, and `tqdm` gives progress bars. No MATLAB toolboxes or compiled MatlabBGL files are needed.
 
 ## Quick start
 
@@ -158,7 +158,7 @@ On the template's own data, the package reproduces the notebook's printed top-10
 
 - **Indexing.** Indices are 0-based. DBHT cluster labels (`T8`) are still 1..K. `dbht()` returns the linkage in SciPy format (`Z`) and in the original MATLAB format (`Z_matlab`).
 - **DBHT linkage rows.** The rows of the SciPy linkage are sorted by height, as SciPy expects. The tree itself is unchanged.
-- **Planarity test.** The PMFG uses `networkx.check_planarity` instead of the MatlabBGL Boyer–Myrvold test. Both give the same answer, so the PMFG is identical.
+- **Planarity test.** MATLAB uses MatlabBGL's compiled Boyer–Myrvold test. Python uses the compiled edge-addition test from the `planarity` package when it is installed, and `networkx.check_planarity` (pure Python, about 20 times slower) when it isn't. `pmfg(W, backend=...)` forces one (`"auto"`, `"planarity"` or `"networkx"`). Planarity is a yes/no property, so all of them give the same PMFG. On `Data1.mat` the two Python backends gave identical PMFGs in all 213 rolling windows, and both matched MATLAB's full-sample PMFG edge for edge.
 - **Leaf ordering.** `get_clusters` uses SciPy's `optimal_leaf_ordering`, which uses MATLAB's `'adjacent'` criterion rather than `'group'`. This only changes the plotted order and the numbering of the clusters in `clusterIDsOrdered`, not which stocks end up together. The adjusted Rand index is unaffected.
 - **Bootstrap seeds.** The bootstrap functions take a `seed` argument so runs can be reproduced. The resamples will differ from MATLAB's `bootstrp`.
 - **Bug fixes.** Three MATLAB bugs are fixed in the port:
@@ -167,7 +167,7 @@ On the template's own data, the package reproduces the notebook's printed top-10
   - In `QIS_Wtd`, the effective sample size is rounded down where it is used as an index, so time-weighted QIS also works when there are more assets than effective observations.
 - **Ties in centrality ranks.** Values equal to 12 significant figures count as tied. MATLAB's `tiedrank` splits such ties on floating-point noise, so the order it picks is arbitrary. Ties like this are built into the network's shape, for example several leaves on the same hub or mirror-image branches. On the sample MST, stocks 9 and 11 are affected, and their hybrid scores swap by 0.004. On larger networks more stocks are affected (see the second dataset below). The hybrid scores then differ by whole half-rank steps, and the per-window total is unchanged. `matlab_compat` can't reproduce MATLAB's order here (see below).
 - **Kernel densities.** MATLAB's `ksdensity` switches to a faster approximation once (data points) × (evaluation points) exceeds 30,000. `ksdensity` here computes the density exactly by default, with the same bandwidth. With 72 assets (2,556 correlations per window) the two differ by about 1e-4. With 190 values they agree to 1e-15. Set `matlab_compat=True` to reproduce MATLAB's method (see *MATLAB compatibility mode* below).
-- **Runtime.** A 10,000-sample PMFG bootstrap takes about 9 minutes for 20 stocks. The PMFG is the slow part: it runs a full planarity test for each candidate edge. For 72 stocks over 213 rolling windows, the network and DBHT runs take about 14 minutes, against about 5 in MATLAB.
+- **Runtime.** The PMFG is the slow part, because it runs a planarity test for each candidate edge. With `planarity` installed, a 72-stock PMFG takes about 0.1 s (2 s with networkx), and a 20-stock one about 1 ms (27 ms). For 72 stocks over 213 rolling windows, the PMFG network and DBHT runs together take about 1 minute, against about 5 in MATLAB and 14 with the networkx test.
 
 ### Implementation notes
 

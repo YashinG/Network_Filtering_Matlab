@@ -248,3 +248,18 @@ def test_correlation_analysis_passes_matlab_compat(data):
     # 190 correlations x 200 points = 38,000 > 30,000, so the two methods differ slightly
     assert not np.array_equal(out0["corrFi"], out1["corrFi"])
     assert np.allclose(out0["corrFi"], out1["corrFi"], atol=1e-3)
+
+
+@pytest.mark.skipif(nf.filters._planarity is None, reason="planarity package not installed")
+def test_pmfg_backends_agree():
+    """The compiled and networkx planarity tests give the same PMFG, ties included."""
+    rng = np.random.default_rng(1)
+    for k in range(20):
+        n = int(rng.integers(8, 50))
+        X = rng.standard_normal((150, n)) @ rng.standard_normal((n, n)) * 0.3 + rng.standard_normal((150, n))
+        C = np.corrcoef(X.T)
+        if k % 2:
+            C = np.round(C, 1) + 1.5  # many tied weights
+        np.testing.assert_array_equal(nf.pmfg(C, backend="planarity"), nf.pmfg(C, backend="networkx"))
+    with pytest.raises(ValueError):
+        nf.pmfg(C, backend="boost")
