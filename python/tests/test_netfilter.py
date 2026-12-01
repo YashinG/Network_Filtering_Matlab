@@ -189,3 +189,16 @@ def test_rolling_windows(data):
 def test_other_distance_metric(data):
     out = nf.get_filtered_network(data["rets"], None, data["names"], "MST", True, False, "euclidean", False)
     assert nx.is_tree(out["g"])
+
+
+def test_maxclust_matches_matlab_with_tied_heights():
+    # MATLAB's cluster(Z,'maxclust',k) undoes the last k-1 merges in row order,
+    # so it gives exactly k clusters even when heights tie; fcluster may not.
+    from scipy.cluster.hierarchy import fcluster
+    from netfilter.clustering import maxclust
+    # 4 leaves: (0,1) at 1, (2,3) at 1, then both joined at 2
+    Z = np.array([[0, 1, 1.0, 2], [2, 3, 1.0, 2], [4, 5, 2.0, 4]])
+    assert maxclust(Z, 3).max() == 3          # undo the last two merges
+    assert fcluster(Z, 3, criterion="maxclust").max() == 2
+    assert nf.adjusted_rand_index(maxclust(Z, 2), [1, 1, 2, 2]) == pytest.approx(1)
+    assert maxclust(Z, 4).tolist() == [1, 2, 3, 4] and maxclust(Z, 1).tolist() == [1, 1, 1, 1]

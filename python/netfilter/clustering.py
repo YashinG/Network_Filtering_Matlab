@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import numpy as np
 import pandas as pd
-from scipy.cluster.hierarchy import fcluster, leaves_list, linkage, optimal_leaf_ordering
+from scipy.cluster.hierarchy import leaves_list, linkage, optimal_leaf_ordering
 from scipy.spatial.distance import squareform
 
 from .dbht import dbht
@@ -33,6 +33,40 @@ def adjusted_rand_index(c1, c2):
     if max_idx == expected:
         return 0.0
     return (sum_ij - expected) / (max_idx - expected)
+
+
+def maxclust(Z, k):
+    """Cut a linkage into ``k`` clusters the way MATLAB's ``cluster(Z, 'maxclust', k)`` does.
+
+    MATLAB undoes the last ``k - 1`` merges in row order, so it always returns
+    exactly ``k`` clusters, even when merge heights are tied. SciPy's
+    ``fcluster(..., 'maxclust')`` cuts at a height instead and can return
+    fewer clusters when heights tie (common for DBHT, whose top merges have
+    integer heights).
+
+    ``Z`` has 0-based child ids in its first two columns, with row ``i``
+    creating node ``n + i`` (SciPy convention) and rows in merge order.
+    Returns labels 1..k, numbered by first appearance.
+    """
+    Z = np.asarray(Z)
+    n = Z.shape[0] + 1
+    k = int(min(max(k, 1), n))
+    parent = np.arange(2 * n - 1)
+
+    def find(a):
+        while parent[a] != a:
+            parent[a] = parent[parent[a]]
+            a = parent[a]
+        return a
+
+    for i in range(n - k):
+        a, b = int(Z[i, 0]), int(Z[i, 1])
+        parent[find(a)] = n + i
+        parent[find(b)] = n + i
+    roots = np.array([find(i) for i in range(n)])
+    _, first = np.unique(roots, return_index=True)
+    order = {r: j + 1 for j, r in enumerate(roots[np.sort(first)])}
+    return np.array([order[r] for r in roots])
 
 
 def _renumber_in_leaf_order(T, leaf_order):
@@ -84,9 +118,12 @@ def get_clusters(returns, weights, names, dist_method="QIS_correlDistMetric",
     if link_method in ("DBHT_PMFG", "DBHT_TMFG"):
         out_dbht = dbht(D, S, "TMFG" if link_method == "DBHT_TMFG" else "PMFG")
         Z = out_dbht["Z"]
+        Zm = out_dbht["Z_matlab"]
+        Z_merge = np.column_stack([Zm[:, :2] - 1, Zm[:, 2]])  # merges in DBHT's construction order
         n_clusters = len(np.unique(out_dbht["T8"]))
     elif link_method in LINKAGES:
         Z = linkage(Dc, method=link_method)
+        Z_merge = Z.copy()
     else:
         raise ValueError(f"Unknown linkage '{link_method}'")
 
@@ -97,10 +134,10 @@ def get_clusters(returns, weights, names, dist_method="QIS_correlDistMetric",
     all_ids = np.zeros((p, len(req)), dtype=int)
     all_ids_ord = np.zeros((p, len(req)), dtype=int)
     for i, k in enumerate(req):
-        all_ids[:, i] = fcluster(Z, k, criterion="maxclust")
+        all_ids[:, i] = maxclust(Z_merge, k)
         all_ids_ord[:, i] = _renumber_in_leaf_order(all_ids[:, i], leaf_order)
 
-    T = fcluster(Z, n_clusters, criterion="maxclust")
+    T = maxclust(Z_merge, n_clusters)
     ordered_T = _renumber_in_leaf_order(T, leaf_order)
     heights = np.sort(Z[:, 2])
     m = Z.shape[0]

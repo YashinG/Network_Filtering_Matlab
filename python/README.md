@@ -165,8 +165,9 @@ On the template's own data, the package reproduces the notebook's printed top-10
   - The `(Time Wtd)` plot label was always shown, because `all(w) == 1/n` was always false.
   - For non-correlation distances such as `'euclidean'`, the similarity `S` was computed from a vector rather than a matrix. It is now `1 / (1 + D)`.
   - In `QIS_Wtd`, the effective sample size is rounded down where it is used as an index, so time-weighted QIS also works when there are more assets than effective observations.
-- **Ties in centrality ranks.** Values equal to 12 significant figures count as tied. MATLAB's `tiedrank` can split an exact tie on floating-point noise. On the sample MST this happens for one pair of stocks (9 and 11), whose hybrid scores swap by 0.004.
-- **Runtime.** A 10,000-sample PMFG bootstrap takes about 9 minutes for 20 stocks.
+- **Ties in centrality ranks.** Values equal to 12 significant figures count as tied. MATLAB's `tiedrank` splits such ties on floating-point noise, so the order it picks is arbitrary. Ties like this are built into the network's shape, for example several leaves on the same hub or mirror-image branches. On the sample MST, stocks 9 and 11 are affected, and their hybrid scores swap by 0.004. On larger networks more stocks are affected (see the second dataset below). The hybrid scores then differ by whole half-rank steps, and the per-window total is unchanged.
+- **Kernel densities.** MATLAB's `ksdensity` switches to a faster approximation once there are more than roughly 500–1,000 data points. `ksdensity` here always computes the density exactly, with the same bandwidth. With 72 assets (2,556 correlations per window) the two differ by about 1e-4. With 190 values they agree to 1e-15.
+- **Runtime.** A 10,000-sample PMFG bootstrap takes about 9 minutes for 20 stocks. The PMFG is the slow part: it runs a full planarity test for each candidate edge. For 72 stocks over 213 rolling windows, the network and DBHT runs take about 14 minutes, against about 5 in MATLAB.
 
 ### Implementation notes
 
@@ -175,6 +176,8 @@ These choices are needed to match MATLAB exactly. Keep them when changing the co
 - **PMFG edge order.** Edges are added in MATLAB's column-major `find` order with a stable sort, so ties are broken the same way.
 - **DBHT linkage.** DBHT builds merges cluster by cluster, so `matlab_to_scipy_linkage` re-sorts the rows stably by height and relabels them. This is safe because each merge is strictly higher than the merges below it.
 - **Distributions.** `ksdensity` uses MATLAB's default bandwidth, and `prctile` maps to numpy's `method="hazen"`.
+- **DBHT empty bubbles.** In `BubbleCluster8s`, MATLAB computes `Dpm * (Mdjv * diag(1./counts))` with `Mdjv` sparse. For a converging bubble that has no vertices yet, 1/0 = Inf, but the sparse product skips the zero entries, so that bubble's column is 0 rather than NaN. Unassigned vertices that can reach the bubble are then pulled into it at distance 0. The port reproduces this. Without it, DBHT can return fewer clusters: 8 instead of 10 in one window of the second dataset.
+- **Cutting a linkage into k clusters.** `netfilter.clustering.maxclust` follows MATLAB's `cluster(Z, 'maxclust', k)`: it undoes the last k − 1 merges in the order they were made, so it always returns exactly k clusters. SciPy's `fcluster(..., 'maxclust')` cuts at a height and returns fewer when heights tie, which is common at the top of a DBHT tree. For DBHT the cut uses the merges in their original construction order (`Z_matlab`).
 - **Multiplex filters.** The MST and PMFG depend only on the order of the values, so layer similarities and distances are shifted to be strictly positive (zeros mean "no edge" in the filter code). For a non-symmetric input, each pair keeps the stronger direction.
 - **Multiplex roles.** A node exactly on a threshold counts as hub or multiplex, and `on_boundary` flags it. A node with no links in any layer gets MPC = NaN and the role `isolated`.
 
@@ -193,6 +196,19 @@ The port was run side by side with the original MATLAB functions (R2025b) on `Da
 - every rolling-window output
 
 The MATLAB reference values are saved in `tests/data/`, and `tests/test_matlab_reference.py` checks against them. You can re-run the comparison without MATLAB.
+
+**Second dataset (`Data1.mat`, Dec 2026).** The comparison was repeated on a larger file: 72 JSE stocks, 1,006 weekly returns from Mar 2003 to Jun 2022, and 213 rolling windows. These match MATLAB to within about 1e-13:
+- the pre-processed returns
+- the 72 × 72 QIS covariance and correlations
+- the PMFG (186 edges) and MST
+- every weighted and unweighted centrality, including PageRank
+- tree lengths
+- the DBHT clusters and full linkage, on both PMFG and TMFG
+- the Ward and average-linkage clusters
+- the correlation summaries
+- every rolling-window output: tree length, average similarity, correlation histograms, the DBHT clusters in all 213 windows, and the agreement with the sector classification
+
+The DBHT result only matched in every window after the two DBHT fixes above. The remaining differences are both explained in the notes above. The hybrid scores differ on tied centralities (2 stocks on the full-sample PMFG, 12 on the MST, and 266 of 15,336 rolling values), by whole half-rank steps. The densities differ by about 1e-4, because of MATLAB's approximation. These reference values are not stored in the repo, because the dataset is yours.
 
 ## Tests
 
