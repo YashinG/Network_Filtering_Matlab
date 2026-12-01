@@ -165,8 +165,8 @@ On the template's own data, the package reproduces the notebook's printed top-10
   - The `(Time Wtd)` plot label was always shown, because `all(w) == 1/n` was always false.
   - For non-correlation distances such as `'euclidean'`, the similarity `S` was computed from a vector rather than a matrix. It is now `1 / (1 + D)`.
   - In `QIS_Wtd`, the effective sample size is rounded down where it is used as an index, so time-weighted QIS also works when there are more assets than effective observations.
-- **Ties in centrality ranks.** Values equal to 12 significant figures count as tied. MATLAB's `tiedrank` splits such ties on floating-point noise, so the order it picks is arbitrary. Ties like this are built into the network's shape, for example several leaves on the same hub or mirror-image branches. On the sample MST, stocks 9 and 11 are affected, and their hybrid scores swap by 0.004. On larger networks more stocks are affected (see the second dataset below). The hybrid scores then differ by whole half-rank steps, and the per-window total is unchanged.
-- **Kernel densities.** MATLAB's `ksdensity` switches to a faster approximation once there are more than roughly 500–1,000 data points. `ksdensity` here always computes the density exactly, with the same bandwidth. With 72 assets (2,556 correlations per window) the two differ by about 1e-4. With 190 values they agree to 1e-15.
+- **Ties in centrality ranks.** Values equal to 12 significant figures count as tied. MATLAB's `tiedrank` splits such ties on floating-point noise, so the order it picks is arbitrary. Ties like this are built into the network's shape, for example several leaves on the same hub or mirror-image branches. On the sample MST, stocks 9 and 11 are affected, and their hybrid scores swap by 0.004. On larger networks more stocks are affected (see the second dataset below). The hybrid scores then differ by whole half-rank steps, and the per-window total is unchanged. `matlab_compat` can't reproduce MATLAB's order here (see below).
+- **Kernel densities.** MATLAB's `ksdensity` switches to a faster approximation once (data points) × (evaluation points) exceeds 30,000. `ksdensity` here computes the density exactly by default, with the same bandwidth. With 72 assets (2,556 correlations per window) the two differ by about 1e-4. With 190 values they agree to 1e-15. Set `matlab_compat=True` to reproduce MATLAB's method (see *MATLAB compatibility mode* below).
 - **Runtime.** A 10,000-sample PMFG bootstrap takes about 9 minutes for 20 stocks. The PMFG is the slow part: it runs a full planarity test for each candidate edge. For 72 stocks over 213 rolling windows, the network and DBHT runs take about 14 minutes, against about 5 in MATLAB.
 
 ### Implementation notes
@@ -180,6 +180,35 @@ These choices are needed to match MATLAB exactly. Keep them when changing the co
 - **Cutting a linkage into k clusters.** `netfilter.clustering.maxclust` follows MATLAB's `cluster(Z, 'maxclust', k)`: it undoes the last k − 1 merges in the order they were made, so it always returns exactly k clusters. SciPy's `fcluster(..., 'maxclust')` cuts at a height and returns fewer when heights tie, which is common at the top of a DBHT tree. For DBHT the cut uses the merges in their original construction order (`Z_matlab`).
 - **Multiplex filters.** The MST and PMFG depend only on the order of the values, so layer similarities and distances are shifted to be strictly positive (zeros mean "no edge" in the filter code). For a non-symmetric input, each pair keeps the stronger direction.
 - **Multiplex roles.** A node exactly on a threshold counts as hub or multiplex, and `on_boundary` flags it. A node with no links in any layer gets MPC = NaN and the role `isolated`.
+
+## MATLAB compatibility mode
+
+`matlab_compat` reproduces MATLAB's own numerics where they differ from the exact answer. It's off by default. Turn it on for reproducing figures made with the MATLAB code, such as thesis results:
+
+```python
+nf.set_matlab_compat(True)                 # globally
+with nf.matlab_compat():                   # or for a block
+    res = nf.correlation_analysis_dynamic(...)
+nf.correlation_analysis(..., matlab_compat=True)   # or per call (overrides the global setting)
+```
+
+| What | Default | `matlab_compat=True` |
+|---|---|---|
+| Kernel density (`ksdensity`, `correlation_analysis`, `correlation_analysis_dynamic`) | Exact Gaussian kernel density | MATLAB's fast method when (data points) × (evaluation points) > 30,000. It sums the kernel over the data within 4 bandwidths of each point, plus the first data point above that window (or the largest point if none is above). Below 30,000 MATLAB is exact too |
+| Order of tied centralities in the hybrid score | Ties averaged | Unchanged (see below) |
+
+**How the density method was worked out.** `ksdensity` calls a compiled routine, `matlab.internal.math.univarKDE`, so the method was reverse-engineered by testing against MATLAB R2025b. The switch point is `matlab.internal.math.getBlockSizeForKDE` (30,000). With `matlab_compat`, the port matches MATLAB to about 1e-14:
+- on `Data1.mat`: all 213 rolling windows, 41 points each
+- on 800 synthetic points: the fast method, the exact method, and points far outside the data
+
+The synthetic reference is in `tests/data/matlab_ksdensity.json`. A future MATLAB release could change the routine.
+
+**Why tie order isn't covered.** MATLAB breaks exact ties on the last-digit noise of its own libraries: Intel MKL for eigenvectors, and its own shortest-path code. Python's noise is different. This was tested on `Data1.mat`: ranking on raw values, as MATLAB's `tiedrank` does, matched MATLAB less often than averaging tied ranks:
+- rolling hybrid values differing: 349 with raw ranks, against 266 averaged
+- full-sample MST stocks differing: 23 with raw ranks, against 12 averaged
+- full-sample PMFG stocks differing: 0 with raw ranks, against 2 averaged
+
+None of five LAPACK eigen-solvers reproduced MATLAB's eigenvector noise. MATLAB's iterative eigenvector solver for networks above 100 nodes converges to the same values (to 1e-17), so it adds no further difference. The differences are confined to genuinely tied centralities, always in whole half-rank steps, and each window's total is unchanged.
 
 ## Verification against MATLAB
 

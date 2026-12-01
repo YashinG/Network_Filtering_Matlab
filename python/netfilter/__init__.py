@@ -13,6 +13,7 @@ from .clustering import adjusted_rand_index, get_clusters, get_clusters_dynamic
 from .correlation import correlation_analysis, correlation_analysis_dynamic
 from .bootstrap import bootstrap_dbht, bootstrap_network
 from .io import load_data, to_pajek
+from .options import get_matlab_compat, matlab_compat, set_matlab_compat
 from . import multiplex
 from .multiplex import BUILTIN_MEASURES, Layer, build_multiplex, multiplex_analysis
 
@@ -23,4 +24,5 @@ __all__ = [
     "adjusted_rand_index", "get_clusters", "get_clusters_dynamic", "correlation_analysis",
     "correlation_analysis_dynamic", "bootstrap_network", "bootstrap_dbht", "load_data",
     "to_pajek", "multiplex", "build_multiplex", "multiplex_analysis", "Layer", "BUILTIN_MEASURES",
+    "matlab_compat", "set_matlab_compat", "get_matlab_compat",
 ]
