@@ -731,3 +731,126 @@ def multiplex_analysis(layers, sectors=None, top=10, mpc_threshold=0.5, overlap_
         if sectors is not None:
             out["figs"]["sector_degrees"] = plotting.plot_sector_degrees(out["sector_degrees"])
     return out
+
+
+# ------------------------------------------------------------ rolling windows
+def _multiplex_window(args):
+    """One rolling window: build the multiplex and summarise it."""
+    (rets, w, names, layers, network_filter, standardise, remove_market_mode, shrinkage,
+     dbht_clusters, comp) = args
+    from itertools import combinations
+
+    from .clustering import adjusted_rand_index
+    from .dbht import dbht
+
+    m = build_multiplex(rets, w, names, layers, network_filter, standardise,
+                        remove_market_mode, shrinkage)
+    G = m["layers"]
+    deg = degree_table(G)
+    ov = edge_overlap(G)
+    el = ov["edge_layers"]
+    L = list(G)
+    out = {"degrees": deg[L].to_numpy(), "overlapping": deg["overlapping"].to_numpy(),
+           "MPC": participation_coefficient(deg).to_numpy(),
+           "jaccard": {f"{a}|{b}": ov["jaccard"].loc[a, b] for a, b in combinations(L, 2)},
+           "n_edges": len(el), "mean_multiplicity": el.mean(),
+           "share_all_layers": (el == len(L)).mean(), "share_one_layer": (el == 1).mean()}
+    if dbht_clusters:
+        cl = {}
+        for name in L:
+            M, spec = m["matrix"][name], m["specs"][name]
+            if M is None or spec.kind == "adjacency":
+                continue
+            D, S = _filter_inputs(_symmetrise(M), spec.kind)
+            cl[name] = np.asarray(dbht(D, S, "PMFG")["T8"], dtype=int)
+        out["clusters"] = cl
+        out["ari_layers"] = {f"{a}|{b}": adjusted_rand_index(cl[a], cl[b])
+                             for a, b in combinations(cl, 2)}
+        if comp is not None:
+            out["ari_partition"] = {n: [adjusted_rand_index(c, p) for p in comp]
+                                    for n, c in cl.items()}
+    return out
+
+
+def build_multiplex_dynamic(returns, dates, weights, window, step, names, layers=MEASURES,
+                            network_filter="PMFG", standardise=True, remove_market_mode=True,
+                            shrinkage=True, dbht_clusters=False, comp_partition=None,
+                            n_jobs=1, progress=True):
+    """Build and summarise a multiplex on rolling windows.
+
+    Each window of ``window`` dates, stepped by ``step``, is pre-processed and
+    turned into a multiplex exactly as :func:`build_multiplex` does for the
+    full sample. ``weights`` are the time weights within a window (length
+    ``window``), e.g. from :func:`ewma_weights`.
+
+    With ``dbht_clusters=True`` each matrix layer is also clustered with DBHT
+    (PMFG), and the clusterings are compared with each other and, if given,
+    with ``comp_partition`` (one or more label vectors, e.g. sector codes) by
+    the adjusted Rand index. ``n_jobs > 1`` runs windows in parallel processes.
+
+    Returns
+    -------
+    dict with
+      ``dates``          – end date of each window (DatetimeIndex, length T)
+      ``degrees``        – ``{layer: DataFrame (asset × date)}``
+      ``overlapping``    – DataFrame (asset × date) of overlapping degree
+      ``MPC``            – DataFrame (asset × date) of participation coefficients
+      ``summary``        – DataFrame (date × stats): number of distinct edges,
+                           mean number of layers per edge, share of edges in
+                           all layers and in only one layer, and the Jaccard
+                           overlap of each pair of layers (``'a|b'``)
+      ``clusters``       – ``{layer: DataFrame (asset × date)}`` (if ``dbht_clusters``)
+      ``ari_layers``     – DataFrame (date × layer pair) (if ``dbht_clusters``)
+      ``ari_partition``  – ``{layer: DataFrame (date × partition)}`` (if
+                           ``dbht_clusters`` and ``comp_partition``)
+      ``inputs``         – the settings used
+    """
+    from .estimation import rolling_end_indices
+    from .network import _progress
+
+    returns = np.asarray(returns, dtype=float)
+    dates = pd.DatetimeIndex(pd.to_datetime(dates))
+    names = list(names)
+    w = _check_weights(weights, window)
+    ends = rolling_end_indices(returns.shape[0], window, step)
+    comp = None if comp_partition is None else [np.asarray(c) for c in np.atleast_2d(comp_partition)]
+    jobs = [(returns[e - window:e], w, names, layers, network_filter, standardise,
+             remove_market_mode, shrinkage, dbht_clusters, comp) for e in ends]
+    if n_jobs == 1:
+        res = [_multiplex_window(j) for j in _progress(jobs, progress, "Rolling multiplex")]
+    else:
+        from concurrent.futures import ProcessPoolExecutor
+        with ProcessPoolExecutor(max_workers=None if n_jobs < 0 else n_jobs) as ex:
+            res = list(_progress(ex.map(_multiplex_window, jobs), progress, "Rolling multiplex"))
+
+    idx = pd.DatetimeIndex([dates[e - 1] for e in ends], name="date")
+    T = len(res)
+    n_layers = res[0]["degrees"].shape[1]
+    layer_names = list(_as_layers_names(layers))
+    out = {"dates": idx,
+           "degrees": {layer_names[k]: pd.DataFrame(np.column_stack([r["degrees"][:, k] for r in res]),
+                                                    index=names, columns=idx)
+                       for k in range(n_layers)},
+           "overlapping": pd.DataFrame(np.column_stack([r["overlapping"] for r in res]),
+                                       index=names, columns=idx),
+           "MPC": pd.DataFrame(np.column_stack([r["MPC"] for r in res]), index=names, columns=idx)}
+    summ = pd.DataFrame([{k: r[k] for k in ("n_edges", "mean_multiplicity", "share_all_layers",
+                                             "share_one_layer")} | r["jaccard"] for r in res], index=idx)
+    out["summary"] = summ
+    if dbht_clusters:
+        cl_names = list(res[0]["clusters"])
+        out["clusters"] = {n: pd.DataFrame(np.column_stack([r["clusters"][n] for r in res]),
+                                           index=names, columns=idx) for n in cl_names}
+        out["ari_layers"] = pd.DataFrame([r["ari_layers"] for r in res], index=idx)
+        if comp is not None:
+            out["ari_partition"] = {n: pd.DataFrame([r["ari_partition"][n] for r in res], index=idx)
+                                    for n in cl_names}
+    out["inputs"] = {"window": window, "step": step, "inTimeWts": w, "layers": layer_names,
+                     "network_filter": network_filter, "standardise": standardise,
+                     "remove_market_mode": remove_market_mode, "shrinkage": shrinkage,
+                     "n_windows": T}
+    return out
+
+
+def _as_layers_names(layers):
+    return [spec.name for spec in _as_layers(layers)]

@@ -315,3 +315,29 @@ def test_correlation_influence_layer_builds():
     names = [f"S{i}" for i in range(12)]
     m = nf.build_multiplex(rets, None, names, ["pearson", "correlation_influence"])
     assert m["layers"]["correlation_influence"].number_of_edges() == 3 * (12 - 2)
+
+
+def test_build_multiplex_dynamic_matches_static_windows():
+    rng = np.random.default_rng(6)
+    n, p = 140, 12
+    rets = rng.standard_normal((n, p)) + rng.standard_normal((n, 1))
+    dates = pd.date_range("2020-01-05", periods=n, freq="W")
+    names = [f"S{i}" for i in range(p)]
+    sec = np.repeat([1, 2, 3], 4)
+    w = np.full(60, 1 / 60)
+    layers = ("pearson", "kendall")
+    r = nf.build_multiplex_dynamic(rets, dates, w, 60, 20, names, layers, dbht_clusters=True,
+                                   comp_partition=sec, progress=False)
+    T = len(r["dates"])
+    assert T == len(range(60, n + 1, 20)) and r["overlapping"].shape == (p, T)
+    k = T - 2  # second-to-last window
+    end = 60 + 20 * k
+    m = nf.build_multiplex(rets[end - 60:end], w, names, layers)
+    deg = mx.degree_table(m["layers"])
+    np.testing.assert_array_equal(r["overlapping"].iloc[:, k].to_numpy(), deg["overlapping"].to_numpy())
+    np.testing.assert_allclose(r["summary"]["pearson|kendall"].iloc[k],
+                               mx.edge_overlap(m["layers"])["jaccard"].loc["pearson", "kendall"])
+    assert set(r["clusters"]) == set(layers) and r["ari_layers"].shape == (T, 1)
+    assert r["ari_partition"]["pearson"].shape == (T, 1)
+    r2 = nf.build_multiplex_dynamic(rets, dates, w, 60, 20, names, layers, n_jobs=2, progress=False)
+    pd.testing.assert_frame_equal(r["summary"], r2["summary"])

@@ -38,6 +38,7 @@ Alternatively, run one of the scripts, which mirror the MATLAB `Scripts/` folder
 | `scr_RunBootstrapNetwork.m` | `scripts/run_bootstrap_network.py` |
 | `scr_RunBootstrapDBHT.m` | `scripts/run_bootstrap_dbht.py` |
 | *(new)* multiplex analysis | `scripts/run_multiplex.py` |
+| *(new)* rolling multiplex | `scripts/run_multiplex_dynamic.py` |
 
 ```bash
 python scripts/run_clustering.py
@@ -150,6 +151,12 @@ To reproduce the four layers of Musumeci et al. (2016), use `layers=("pearson", 
 
 The analysis functions take any `{name: networkx.Graph}` dict, so you can also use them on networks built elsewhere, such as the template's own edge lists.
 
+**Rolling windows.** `build_multiplex_dynamic(rets, dates, w, window, step, names, layers)` builds the multiplex on each rolling window, with the same pre-processing as `build_multiplex`, and tracks per window:
+- each asset's degree per layer, overlapping degree and participation coefficient
+- the number of distinct links, the mean number of layers per link, the share of links in all layers and in only one, and the Jaccard overlap of each pair of layers
+
+With `dbht_clusters=True` it also clusters every layer with DBHT in each window and returns the adjusted Rand index between layers and, with `comp_partition=`, against a classification such as sectors. `n_jobs=-1` runs the windows in parallel. `scripts/run_multiplex_dynamic.py` runs it and plots the results. On `Data1.mat` (72 stocks, 213 windows of 156 weeks, four layers, with DBHT), it takes about 2 minutes on 4 cores.
+
 **Differences from the template:**
 - **Similarity:** PMFG and MST layers contain every asset, so the template's node-activity similarity is always 1. `edge_overlap` is added to compare the layers instead.
 - **Hub threshold:** the template used a fixed overlapping degree of 60, which suited its 343-stock data. The default here is the mean plus 2 standard deviations (`z > 2`, as in Battiston et al. 2014), and you can pass any number. With only 20 assets, no stock in `Data.mat` reaches that default, so every stock is classed as a multiplex leaf.
@@ -260,7 +267,5 @@ pytest
 
 ## Possible extensions
 
-- A rolling-window multiplex: `build_multiplex` per window, tracking MPC, roles and edge overlap over time, following the `*_dynamic` pattern in `network.py`.
 - Weighted multiplex measures, such as a strength-based overlapping degree or a weighted participation coefficient.
-- Comparing DBHT clusters across layers, for example with the ARI between layers.
 - A `pyproject.toml` so `netfilter` can be installed with pip. It is currently imported via `sys.path`.
