@@ -261,3 +261,57 @@ def test_template_similarity_and_cartography(template_degrees):
     c = mx.cartography(template_degrees, 0.5, 60)
     assert c["role"].value_counts().to_dict() == {"multiplex leaf": 270, "multiplex hub": 56,
                                                    "focused leaf": 17}
+
+
+def test_correlation_influence_matches_definition():
+    """Vectorised d(i|j) equals the triple loop of Kenett et al. (2010)."""
+    from netfilter.multiplex import correlation_influence
+    rng = np.random.default_rng(3)
+    x = rng.standard_normal((120, 9)) @ rng.standard_normal((9, 9))
+    R = np.corrcoef(x.T)
+    N = R.shape[0]
+    ref = np.zeros((N, N))
+    for i in range(N):
+        for j in range(N):
+            if i == j:
+                continue
+            vals = []
+            for k in range(N):
+                if k in (i, j):
+                    continue
+                pc = (R[i, k] - R[i, j] * R[k, j]) / np.sqrt((1 - R[i, j] ** 2) * (1 - R[k, j] ** 2))
+                vals.append(R[i, k] - pc)
+            ref[i, j] = np.mean(vals)
+    np.testing.assert_allclose(correlation_influence(corr=R), ref, atol=1e-13)
+    assert not np.allclose(ref, ref.T)  # directed
+
+
+def test_correlation_influence_pmfg_equals_directed_algorithm():
+    """PMFG of max(d(i|j), d(j|i)) equals Kenett's directed, no-double-link PMFG."""
+    import networkx as nx
+    from netfilter.multiplex import correlation_influence, correlation_influence_similarity
+    rng = np.random.default_rng(4)
+    x = rng.standard_normal((200, 15)) @ rng.standard_normal((15, 15)) * 0.5 + rng.standard_normal((200, 15))
+    Din = correlation_influence(corr=np.corrcoef(x.T))
+    N = Din.shape[0]
+    cand = sorted(((Din[i, j], j, i) for i in range(N) for j in range(N) if i != j), reverse=True)
+    G = nx.Graph()
+    G.add_nodes_from(range(N))
+    for _, j, i in cand:  # link j -> i
+        if G.number_of_edges() == 3 * (N - 2):
+            break
+        if G.has_edge(i, j):
+            continue  # no double links
+        G.add_edge(i, j)
+        if not nx.check_planarity(G)[0]:
+            G.remove_edge(i, j)
+    P = nf.pmfg(correlation_influence_similarity(Din)) != 0
+    np.testing.assert_array_equal(P, nx.to_numpy_array(G, nodelist=range(N)) != 0)
+
+
+def test_correlation_influence_layer_builds():
+    rng = np.random.default_rng(5)
+    rets = rng.standard_normal((150, 12))
+    names = [f"S{i}" for i in range(12)]
+    m = nf.build_multiplex(rets, None, names, ["pearson", "correlation_influence"])
+    assert m["layers"]["correlation_influence"].number_of_edges() == 3 * (12 - 2)

@@ -129,8 +129,11 @@ Returns are pre-processed once, exactly as in `get_filtered_network` (standardis
 | `spearman` | correlation | the same estimator applied to each asset's ranks |
 | `kendall` | correlation | Kendall tau-b, with each pair of dates weighted by `w_s · w_t`. It matches `scipy.stats.kendalltau` with equal weights. |
 | `partial` | correlation | the partial correlation of each pair given all the other assets, from the (QIS-shrunk) precision matrix |
+| `correlation_influence` | similarity | Kenett et al. (2010) correlation influence, the "partial" layer of Musumeci et al. (2016). `d(i\|j)` is the average drop in `i`'s correlations with the other assets once `j` is held fixed, using the Pearson layer's correlations. It is directed; the layer keeps the larger direction of each pair, which gives the same network as Kenett's directed PMFG with no double links. `correlation_influence()` returns the directed matrix and `influence_direction()` gives each link's direction. |
 | `distance_correlation` | similarity | distance correlation (Székely et al. 2007). It also picks up non-linear dependence, and it matches the `dcor` package with equal weights. |
 | `lower_tail` / `upper_tail` | similarity | how often two assets have their worst (or best) `q` share of days together; `params={"q": 0.1}` by default |
+
+To reproduce the four layers of Musumeci et al. (2016), use `layers=("pearson", "kendall", "lower_tail", "correlation_influence")` with `remove_market_mode=False`. The paper doesn't remove the market mode, and correlation influence mostly measures how much each asset carries the common market factor: once that factor is removed, `d(i|j)` is close to zero and the layer is mostly noise.
 
 **Measures** (`netfilter.multiplex`):
 

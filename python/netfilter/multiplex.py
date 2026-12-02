@@ -6,7 +6,8 @@ https://arxiv.org/abs/1606.04872v1
 
 Builds a multiplex in which every layer links the same assets. A layer can be
 a filtered network (PMFG or MST) of any dependence measure (Pearson, Spearman,
-Kendall, partial correlation, distance correlation, tail dependence, or your
+Kendall, partial correlation, Kenett's correlation influence, distance
+correlation, tail dependence, or your
 own function or matrix), or a network you supply as it is (e.g. supply-chain
 or ownership links). See :class:`Layer`. It then analyses the layers together with the measures
 used in the ngozzi/multiplex template (Battiston, Nicosia & Latora, 2014 and
@@ -27,6 +28,9 @@ References
 * Musumeci, N., Nicosia, V., Aste, T., Di Matteo, T. & Latora, V. (2016).
   The multiplex dependency structure of financial markets.
   https://arxiv.org/abs/1606.04872v1
+* Kenett, D. Y., Tumminello, M., Madi, A., Gur-Gershgoren, G., Mantegna, R. N.
+  & Ben-Jacob, E. (2010). Dominating clasp of the financial sector revealed by
+  partial correlation analysis of the stock market. PLoS ONE, 5(12), e15032.
 * Battiston, F., Nicosia, V. & Latora, V. (2014). Structural measures for
   multiplex networks. Physical Review E, 89, 032804.
 * Battiston, F., Nicosia, V. & Latora, V. (2017). The new challenges of
@@ -109,6 +113,80 @@ def partial_correlation(returns, weights=None, shrinkage=True):
     return 0.5 * (pc + pc.T)
 
 
+def correlation_influence(returns=None, weights=None, shrinkage=True, corr=None):
+    """Kenett et al. (2010) correlation influence ``d(i|j)``, as a directed matrix.
+
+    For every triple of assets, the influence of ``j`` on the correlation of
+    ``i`` and ``k`` is the part of that correlation that disappears once ``j``
+    is held fixed:
+
+        rho_ik|j  = (rho_ik - rho_ij rho_kj) / sqrt((1 - rho_ij^2)(1 - rho_kj^2))
+        d(i,k|j)  = rho_ik - rho_ik|j
+        d(i|j)    = mean over k != i, j of d(i,k|j)
+
+    ``d(i|j)`` is the average influence of ``j`` on ``i``'s correlations with
+    every other asset. It is directed: ``d(i|j) != d(j|i)`` in general.
+    Returns ``Din`` with ``Din[i, j] = d(i|j)`` (``j`` influences ``i``) and a
+    zero diagonal. The correlations ``rho`` are the Pearson layer's estimator
+    (weighted, QIS if ``shrinkage``), or pass your own matrix as ``corr``.
+
+    Used as the "partial" layer of Musumeci et al. (2016). See
+    :func:`correlation_influence_similarity` for the matrix the PMFG uses.
+    """
+    if corr is None:
+        x = np.asarray(returns, dtype=float)
+        corr = _pearson(x, _check_weights(weights, x.shape[0]), shrinkage)
+    R = np.asarray(corr, dtype=float)
+    N = R.shape[0]
+    if N < 3:
+        raise ValueError("correlation influence needs at least 3 assets")
+    Din = np.zeros((N, N))
+    for j in range(N):
+        r = R[:, j]
+        den = np.sqrt(np.clip(1.0 - r ** 2, 1e-15, None))
+        partial = (R - np.outer(r, r)) / np.outer(den, den)  # rho_ik|j for all i, k
+        d = R - partial                                       # d(i,k|j)
+        np.fill_diagonal(d, 0.0)                              # drop k = i
+        d[:, j] = 0.0                                         # drop k = j
+        Din[:, j] = d.sum(axis=1) / (N - 2)
+    Din[np.arange(N), np.arange(N)] = 0.0
+    return Din
+
+
+def correlation_influence_similarity(Din):
+    """Symmetric similarity for filtering the directed influence matrix.
+
+    Kenett et al. build the planar graph by adding directed links ``j -> i`` in
+    decreasing order of ``d(i|j)``, skipping a link if the pair is already
+    linked in either direction (no double links) or if it would break
+    planarity. Each pair therefore competes with the larger of its two
+    directions, so the undirected result equals the PMFG of
+    ``max(d(i|j), d(j|i))``. Use :func:`influence_direction` to recover which
+    way each link points.
+    """
+    Din = np.asarray(Din, dtype=float)
+    S = np.maximum(Din, Din.T)
+    np.fill_diagonal(S, 0.0)
+    return S
+
+
+def influence_direction(Din, G, names):
+    """``{(source, target): d(target|source)}`` for each link of graph ``G``.
+
+    The direction is the one with the larger influence: ``j -> i`` when
+    ``d(i|j) >= d(j|i)``. Direction is often weak; Kenett et al. bootstrap it.
+    """
+    idx = {n: k for k, n in enumerate(names)}
+    out = {}
+    for a, b in G.edges():
+        i, j = idx[a], idx[b]
+        if Din[i, j] >= Din[j, i]:      # j influences i
+            out[(b, a)] = float(Din[i, j])
+        else:
+            out[(a, b)] = float(Din[j, i])
+    return out
+
+
 def distance_correlation(returns, weights=None, chunk=2_000_000):
     """Distance correlation matrix (Székely, Rizzo & Bakirov, 2007), with time weights.
 
@@ -186,6 +264,10 @@ def _bi_partial(x, w, shrinkage, **_):
     return partial_correlation(x, w, shrinkage)
 
 
+def _bi_influence(x, w, shrinkage, **_):
+    return correlation_influence_similarity(correlation_influence(x, w, shrinkage))
+
+
 def _bi_dcor(x, w, shrinkage, **kw):
     return distance_correlation(x, w, **kw)
 
@@ -204,6 +286,7 @@ BUILTIN_MEASURES = {
     "spearman": (_bi_spearman, "correlation"),
     "kendall": (_bi_kendall, "correlation"),
     "partial": (_bi_partial, "correlation"),
+    "correlation_influence": (_bi_influence, "similarity"),
     "distance_correlation": (_bi_dcor, "similarity"),
     "lower_tail": (_bi_lower, "similarity"),
     "upper_tail": (_bi_upper, "similarity"),
@@ -217,6 +300,9 @@ def dependence_matrix(processed_rets, weights=None, measure="pearson", shrinkage
     * ``'spearman'`` – the same estimator applied to each asset's ranks
     * ``'kendall'``  – weighted Kendall tau-b (:func:`kendall_tau_weighted`)
     * ``'partial'``  – partial correlation (:func:`partial_correlation`)
+    * ``'correlation_influence'`` – Kenett's correlation influence, symmetrised
+      as in the directed PMFG (:func:`correlation_influence`); the "partial"
+      layer of Musumeci et al. (2016)
     * ``'distance_correlation'`` – :func:`distance_correlation`
     * ``'lower_tail'`` / ``'upper_tail'`` – :func:`tail_dependence` (``q=0.1``)
     """
