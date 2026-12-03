@@ -5,7 +5,7 @@ This repo holds MATLAB code for network filtering (MST/PMFG), DBHT clustering, a
 ## Layout
 - `Functions/`, `Scripts/`, `External Functions/`: the original MATLAB code. Run the scripts from `Scripts/`, because they use relative paths.
 - `python/netfilter/`: the Python package.
-- `python/scripts/run_*.py`: one per MATLAB script, plus `run_multiplex.py`.
+- `python/scripts/run_*.py`: one per MATLAB script, plus `run_multiplex.py` and `run_multiplex_dynamic.py`.
 - `python/tests/`: pytest. `tests/data/*.json` holds the MATLAB R2025b reference outputs.
 - `Data/Data.mat`: 20 stocks, 199 weekly returns. `netfilter.load_data()` reads it.
 
@@ -13,7 +13,7 @@ This repo holds MATLAB code for network filtering (MST/PMFG), DBHT clustering, a
 ```bash
 cd python
 pip install -r requirements.txt
-pytest -W ignore::DeprecationWarning          # 60 tests; 2 skip without the template data
+pytest -W ignore::DeprecationWarning          # 70 tests; 2 skip without the template data
 MULTIPLEX_TEMPLATE_DATA=/path/to/ngozzi/multiplex/data pytest   # also runs the template checks
 python scripts/run_multiplex.py               # figures and tables go to python/results/ (gitignored)
 ```

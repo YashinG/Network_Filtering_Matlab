@@ -31,7 +31,7 @@ data = nf.load_data()
 # ---- Optional: your own layers -------------------------------------------
 # A layer can be a built-in measure name, a function of the returns, a matrix,
 # or a ready-made network. Built-ins: pearson, spearman, kendall, partial,
-# distance_correlation, lower_tail, upper_tail.
+# correlation_influence, distance_correlation, lower_tail, upper_tail.
 def same_sector_network():
     """Example 'ready-made' layer: link stocks in the same super-sector."""
     G = nx.Graph()

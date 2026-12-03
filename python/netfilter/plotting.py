@@ -200,7 +200,7 @@ def plot_edge_overlap(overlap):
     jac, mult = overlap["jaccard"], overlap["multiplicity"]
     fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(11, 4))
     im = ax1.imshow(jac.values, vmin=0, vmax=1, cmap="Blues")
-    ax1.set_xticks(range(len(jac))); ax1.set_xticklabels(jac.columns)
+    ax1.set_xticks(range(len(jac))); ax1.set_xticklabels(jac.columns, rotation=30, ha="right")
     ax1.set_yticks(range(len(jac))); ax1.set_yticklabels(jac.index)
     for i in range(len(jac)):
         for j in range(len(jac)):

@@ -6,7 +6,8 @@ https://arxiv.org/abs/1606.04872v1
 
 Builds a multiplex in which every layer links the same assets. A layer can be
 a filtered network (PMFG or MST) of any dependence measure (Pearson, Spearman,
-Kendall, partial correlation, distance correlation, tail dependence, or your
+Kendall, partial correlation, Kenett's correlation influence, distance
+correlation, tail dependence, or your
 own function or matrix), or a network you supply as it is (e.g. supply-chain
 or ownership links). See :class:`Layer`. It then analyses the layers together with the measures
 used in the ngozzi/multiplex template (Battiston, Nicosia & Latora, 2014 and
@@ -27,6 +28,9 @@ References
 * Musumeci, N., Nicosia, V., Aste, T., Di Matteo, T. & Latora, V. (2016).
   The multiplex dependency structure of financial markets.
   https://arxiv.org/abs/1606.04872v1
+* Kenett, D. Y., Tumminello, M., Madi, A., Gur-Gershgoren, G., Mantegna, R. N.
+  & Ben-Jacob, E. (2010). Dominating clasp of the financial sector revealed by
+  partial correlation analysis of the stock market. PLoS ONE, 5(12), e15032.
 * Battiston, F., Nicosia, V. & Latora, V. (2014). Structural measures for
   multiplex networks. Physical Review E, 89, 032804.
 * Battiston, F., Nicosia, V. & Latora, V. (2017). The new challenges of
@@ -109,6 +113,80 @@ def partial_correlation(returns, weights=None, shrinkage=True):
     return 0.5 * (pc + pc.T)
 
 
+def correlation_influence(returns=None, weights=None, shrinkage=True, corr=None):
+    """Kenett et al. (2010) correlation influence ``d(i|j)``, as a directed matrix.
+
+    For every triple of assets, the influence of ``j`` on the correlation of
+    ``i`` and ``k`` is the part of that correlation that disappears once ``j``
+    is held fixed:
+
+        rho_ik|j  = (rho_ik - rho_ij rho_kj) / sqrt((1 - rho_ij^2)(1 - rho_kj^2))
+        d(i,k|j)  = rho_ik - rho_ik|j
+        d(i|j)    = mean over k != i, j of d(i,k|j)
+
+    ``d(i|j)`` is the average influence of ``j`` on ``i``'s correlations with
+    every other asset. It is directed: ``d(i|j) != d(j|i)`` in general.
+    Returns ``Din`` with ``Din[i, j] = d(i|j)`` (``j`` influences ``i``) and a
+    zero diagonal. The correlations ``rho`` are the Pearson layer's estimator
+    (weighted, QIS if ``shrinkage``), or pass your own matrix as ``corr``.
+
+    Used as the "partial" layer of Musumeci et al. (2016). See
+    :func:`correlation_influence_similarity` for the matrix the PMFG uses.
+    """
+    if corr is None:
+        x = np.asarray(returns, dtype=float)
+        corr = _pearson(x, _check_weights(weights, x.shape[0]), shrinkage)
+    R = np.asarray(corr, dtype=float)
+    N = R.shape[0]
+    if N < 3:
+        raise ValueError("correlation influence needs at least 3 assets")
+    Din = np.zeros((N, N))
+    for j in range(N):
+        r = R[:, j]
+        den = np.sqrt(np.clip(1.0 - r ** 2, 1e-15, None))
+        partial = (R - np.outer(r, r)) / np.outer(den, den)  # rho_ik|j for all i, k
+        d = R - partial                                       # d(i,k|j)
+        np.fill_diagonal(d, 0.0)                              # drop k = i
+        d[:, j] = 0.0                                         # drop k = j
+        Din[:, j] = d.sum(axis=1) / (N - 2)
+    Din[np.arange(N), np.arange(N)] = 0.0
+    return Din
+
+
+def correlation_influence_similarity(Din):
+    """Symmetric similarity for filtering the directed influence matrix.
+
+    Kenett et al. build the planar graph by adding directed links ``j -> i`` in
+    decreasing order of ``d(i|j)``, skipping a link if the pair is already
+    linked in either direction (no double links) or if it would break
+    planarity. Each pair therefore competes with the larger of its two
+    directions, so the undirected result equals the PMFG of
+    ``max(d(i|j), d(j|i))``. Use :func:`influence_direction` to recover which
+    way each link points.
+    """
+    Din = np.asarray(Din, dtype=float)
+    S = np.maximum(Din, Din.T)
+    np.fill_diagonal(S, 0.0)
+    return S
+
+
+def influence_direction(Din, G, names):
+    """``{(source, target): d(target|source)}`` for each link of graph ``G``.
+
+    The direction is the one with the larger influence: ``j -> i`` when
+    ``d(i|j) >= d(j|i)``. Direction is often weak; Kenett et al. bootstrap it.
+    """
+    idx = {n: k for k, n in enumerate(names)}
+    out = {}
+    for a, b in G.edges():
+        i, j = idx[a], idx[b]
+        if Din[i, j] >= Din[j, i]:      # j influences i
+            out[(b, a)] = float(Din[i, j])
+        else:
+            out[(a, b)] = float(Din[j, i])
+    return out
+
+
 def distance_correlation(returns, weights=None, chunk=2_000_000):
     """Distance correlation matrix (Székely, Rizzo & Bakirov, 2007), with time weights.
 
@@ -186,6 +264,10 @@ def _bi_partial(x, w, shrinkage, **_):
     return partial_correlation(x, w, shrinkage)
 
 
+def _bi_influence(x, w, shrinkage, **_):
+    return correlation_influence_similarity(correlation_influence(x, w, shrinkage))
+
+
 def _bi_dcor(x, w, shrinkage, **kw):
     return distance_correlation(x, w, **kw)
 
@@ -204,6 +286,7 @@ BUILTIN_MEASURES = {
     "spearman": (_bi_spearman, "correlation"),
     "kendall": (_bi_kendall, "correlation"),
     "partial": (_bi_partial, "correlation"),
+    "correlation_influence": (_bi_influence, "similarity"),
     "distance_correlation": (_bi_dcor, "similarity"),
     "lower_tail": (_bi_lower, "similarity"),
     "upper_tail": (_bi_upper, "similarity"),
@@ -217,6 +300,9 @@ def dependence_matrix(processed_rets, weights=None, measure="pearson", shrinkage
     * ``'spearman'`` – the same estimator applied to each asset's ranks
     * ``'kendall'``  – weighted Kendall tau-b (:func:`kendall_tau_weighted`)
     * ``'partial'``  – partial correlation (:func:`partial_correlation`)
+    * ``'correlation_influence'`` – Kenett's correlation influence, symmetrised
+      as in the directed PMFG (:func:`correlation_influence`); the "partial"
+      layer of Musumeci et al. (2016)
     * ``'distance_correlation'`` – :func:`distance_correlation`
     * ``'lower_tail'`` / ``'upper_tail'`` – :func:`tail_dependence` (``q=0.1``)
     """
@@ -645,3 +731,128 @@ def multiplex_analysis(layers, sectors=None, top=10, mpc_threshold=0.5, overlap_
         if sectors is not None:
             out["figs"]["sector_degrees"] = plotting.plot_sector_degrees(out["sector_degrees"])
     return out
+
+
+# ------------------------------------------------------------ rolling windows
+def _multiplex_window(args):
+    """One rolling window: build the multiplex and summarise it."""
+    (rets, w, names, layers, network_filter, standardise, remove_market_mode, shrinkage,
+     dbht_clusters, comp) = args
+    from itertools import combinations
+
+    from .clustering import adjusted_rand_index
+    from .dbht import dbht
+
+    m = build_multiplex(rets, w, names, layers, network_filter, standardise,
+                        remove_market_mode, shrinkage)
+    G = m["layers"]
+    deg = degree_table(G)
+    ov = edge_overlap(G)
+    el = ov["edge_layers"]
+    L = list(G)
+    out = {"degrees": deg[L].to_numpy(), "overlapping": deg["overlapping"].to_numpy(),
+           "MPC": participation_coefficient(deg).to_numpy(),
+           "jaccard": {f"{a}|{b}": ov["jaccard"].loc[a, b] for a, b in combinations(L, 2)},
+           "n_edges": len(el), "mean_multiplicity": el.mean(),
+           "share_all_layers": (el == len(L)).mean(), "share_one_layer": (el == 1).mean()}
+    if dbht_clusters:
+        cl = {}
+        for name in L:
+            M, spec = m["matrix"][name], m["specs"][name]
+            if M is None or spec.kind == "adjacency":
+                continue
+            D, S = _filter_inputs(_symmetrise(M), spec.kind)
+            cl[name] = np.asarray(dbht(D, S, "PMFG")["T8"], dtype=int)
+        out["clusters"] = cl
+        out["ari_layers"] = {f"{a}|{b}": adjusted_rand_index(cl[a], cl[b])
+                             for a, b in combinations(cl, 2)}
+        if comp is not None:
+            out["ari_partition"] = {n: [adjusted_rand_index(c, p) for p in comp]
+                                    for n, c in cl.items()}
+    return out
+
+
+def build_multiplex_dynamic(returns, dates, weights, window, step, names, layers=MEASURES,
+                            network_filter="PMFG", standardise=True, remove_market_mode=True,
+                            shrinkage=True, dbht_clusters=False, comp_partition=None,
+                            n_jobs=1, progress=True):
+    """Build and summarise a multiplex on rolling windows.
+
+    Each window of ``window`` dates, stepped by ``step``, is pre-processed and
+    turned into a multiplex exactly as :func:`build_multiplex` does for the
+    full sample. ``weights`` are the time weights within a window (length
+    ``window``), e.g. from :func:`ewma_weights`.
+
+    With ``dbht_clusters=True`` each matrix layer is also clustered with DBHT
+    (PMFG), and the clusterings are compared with each other and, if given,
+    with ``comp_partition`` (one or more label vectors, e.g. sector codes) by
+    the adjusted Rand index. ``n_jobs > 1`` (or ``-1`` for all cores) runs windows
+    in parallel processes; on Windows and macOS the calling script must then
+    run under ``if __name__ == "__main__":``.
+
+    Returns
+    -------
+    dict with
+      ``dates``          – end date of each window (DatetimeIndex, length T)
+      ``degrees``        – ``{layer: DataFrame (asset × date)}``
+      ``overlapping``    – DataFrame (asset × date) of overlapping degree
+      ``MPC``            – DataFrame (asset × date) of participation coefficients
+      ``summary``        – DataFrame (date × stats): number of distinct edges,
+                           mean number of layers per edge, share of edges in
+                           all layers and in only one layer, and the Jaccard
+                           overlap of each pair of layers (``'a|b'``)
+      ``clusters``       – ``{layer: DataFrame (asset × date)}`` (if ``dbht_clusters``)
+      ``ari_layers``     – DataFrame (date × layer pair) (if ``dbht_clusters``)
+      ``ari_partition``  – ``{layer: DataFrame (date × partition)}`` (if
+                           ``dbht_clusters`` and ``comp_partition``)
+      ``inputs``         – the settings used
+    """
+    from .estimation import rolling_end_indices
+    from .network import _progress
+
+    returns = np.asarray(returns, dtype=float)
+    dates = pd.DatetimeIndex(pd.to_datetime(dates))
+    names = list(names)
+    w = _check_weights(weights, window)
+    ends = rolling_end_indices(returns.shape[0], window, step)
+    comp = None if comp_partition is None else [np.asarray(c) for c in np.atleast_2d(comp_partition)]
+    jobs = [(returns[e - window:e], w, names, layers, network_filter, standardise,
+             remove_market_mode, shrinkage, dbht_clusters, comp) for e in ends]
+    if n_jobs == 1:
+        res = [_multiplex_window(j) for j in _progress(jobs, progress, "Rolling multiplex")]
+    else:
+        from concurrent.futures import ProcessPoolExecutor
+        with ProcessPoolExecutor(max_workers=None if n_jobs < 0 else n_jobs) as ex:
+            res = list(_progress(ex.map(_multiplex_window, jobs), progress, "Rolling multiplex"))
+
+    idx = pd.DatetimeIndex([dates[e - 1] for e in ends], name="date")
+    T = len(res)
+    n_layers = res[0]["degrees"].shape[1]
+    layer_names = list(_as_layers_names(layers))
+    out = {"dates": idx,
+           "degrees": {layer_names[k]: pd.DataFrame(np.column_stack([r["degrees"][:, k] for r in res]),
+                                                    index=names, columns=idx)
+                       for k in range(n_layers)},
+           "overlapping": pd.DataFrame(np.column_stack([r["overlapping"] for r in res]),
+                                       index=names, columns=idx),
+           "MPC": pd.DataFrame(np.column_stack([r["MPC"] for r in res]), index=names, columns=idx)}
+    summ = pd.DataFrame([{k: r[k] for k in ("n_edges", "mean_multiplicity", "share_all_layers",
+                                             "share_one_layer")} | r["jaccard"] for r in res], index=idx)
+    out["summary"] = summ
+    if dbht_clusters:
+        cl_names = list(res[0]["clusters"])
+        out["clusters"] = {n: pd.DataFrame(np.column_stack([r["clusters"][n] for r in res]),
+                                           index=names, columns=idx) for n in cl_names}
+        out["ari_layers"] = pd.DataFrame([r["ari_layers"] for r in res], index=idx)
+        if comp is not None:
+            out["ari_partition"] = {n: pd.DataFrame([r["ari_partition"][n] for r in res], index=idx)
+                                    for n in cl_names}
+    out["inputs"] = {"window": window, "step": step, "inTimeWts": w, "layers": layer_names,
+                     "network_filter": network_filter, "standardise": standardise,
+                     "remove_market_mode": remove_market_mode, "shrinkage": shrinkage,
+                     "n_windows": T}
+    return out
+
+
+def _as_layers_names(layers):
+    return [spec.name for spec in _as_layers(layers)]

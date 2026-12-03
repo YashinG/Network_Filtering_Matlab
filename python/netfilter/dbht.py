@@ -195,10 +195,15 @@ def _bubble_cluster(Rpm, Dpm, Hb, Mb, Mv, cliq_list):
         Mdjv[v, int(np.argmax(v_cont / all_cont))] = 1
     v, ci = np.nonzero(Mdjv)
     Tc[v] = ci + 1
-    with np.errstate(divide="ignore", invalid="ignore"):
-        Udjv = Dpm @ (Mdjv / (Mdjv != 0).sum(axis=0))
+    # MATLAB computes Dpm * (Mdjv * diag(1 ./ counts)) with Mdjv sparse. For a
+    # converging bubble that received no vertices, 1/0 = Inf, but the sparse
+    # product skips the structural zeros, so that bubble's column is 0 (not
+    # NaN): it is at distance 0 and attracts the unassigned vertices that can
+    # reach it. Reproduce that so the clusters match MATLAB/the reference DBHT.
+    counts = (Mdjv != 0).sum(axis=0)
+    scale = np.where(counts > 0, 1.0 / np.maximum(counts, 1), 0.0)
+    Udjv = Dpm @ (Mdjv * scale)
     Udjv[Adjv == 0] = np.inf
-    Udjv = np.where(np.isnan(Udjv), np.inf, Udjv)
     unassigned = np.nonzero(Mdjv.sum(axis=1) == 0)[0]
     if unassigned.size:
         Tc[unassigned] = np.argmin(Udjv[unassigned, :], axis=1) + 1

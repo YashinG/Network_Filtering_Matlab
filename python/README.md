@@ -9,7 +9,7 @@ cd python
 pip install -r requirements.txt
 ```
 
-It needs Python 3.9 or later, with numpy, scipy, networkx, pandas and matplotlib. `tqdm` is optional; if it's installed, you get progress bars. No MATLAB toolboxes or compiled MatlabBGL files are needed.
+It needs Python 3.9 or later, with numpy, scipy, networkx, pandas and matplotlib. Two packages are optional: `planarity` makes the PMFG about 20 times faster, and `tqdm` gives progress bars. No MATLAB toolboxes or compiled MatlabBGL files are needed.
 
 ## Quick start
 
@@ -38,6 +38,7 @@ Alternatively, run one of the scripts, which mirror the MATLAB `Scripts/` folder
 | `scr_RunBootstrapNetwork.m` | `scripts/run_bootstrap_network.py` |
 | `scr_RunBootstrapDBHT.m` | `scripts/run_bootstrap_dbht.py` |
 | *(new)* multiplex analysis | `scripts/run_multiplex.py` |
+| *(new)* rolling multiplex | `scripts/run_multiplex_dynamic.py` |
 
 ```bash
 python scripts/run_clustering.py
@@ -129,8 +130,11 @@ Returns are pre-processed once, exactly as in `get_filtered_network` (standardis
 | `spearman` | correlation | the same estimator applied to each asset's ranks |
 | `kendall` | correlation | Kendall tau-b, with each pair of dates weighted by `w_s · w_t`. It matches `scipy.stats.kendalltau` with equal weights. |
 | `partial` | correlation | the partial correlation of each pair given all the other assets, from the (QIS-shrunk) precision matrix |
+| `correlation_influence` | similarity | Kenett et al. (2010) correlation influence, the "partial" layer of Musumeci et al. (2016). `d(i\|j)` is the average drop in `i`'s correlations with the other assets once `j` is held fixed, using the Pearson layer's correlations. It is directed; the layer keeps the larger direction of each pair, which gives the same network as Kenett's directed PMFG with no double links. `correlation_influence()` returns the directed matrix and `influence_direction()` gives each link's direction. |
 | `distance_correlation` | similarity | distance correlation (Székely et al. 2007). It also picks up non-linear dependence, and it matches the `dcor` package with equal weights. |
 | `lower_tail` / `upper_tail` | similarity | how often two assets have their worst (or best) `q` share of days together; `params={"q": 0.1}` by default |
+
+To reproduce the four layers of Musumeci et al. (2016), use `layers=("pearson", "kendall", "lower_tail", "correlation_influence")` with `remove_market_mode=False`. The paper doesn't remove the market mode, and correlation influence mostly measures how much each asset carries the common market factor: once that factor is removed, `d(i|j)` is close to zero and the layer is mostly noise.
 
 **Measures** (`netfilter.multiplex`):
 
@@ -147,6 +151,12 @@ Returns are pre-processed once, exactly as in `get_filtered_network` (standardis
 
 The analysis functions take any `{name: networkx.Graph}` dict, so you can also use them on networks built elsewhere, such as the template's own edge lists.
 
+**Rolling windows.** `build_multiplex_dynamic(rets, dates, w, window, step, names, layers)` builds the multiplex on each rolling window, with the same pre-processing as `build_multiplex`, and tracks per window:
+- each asset's degree per layer, overlapping degree and participation coefficient
+- the number of distinct links, the mean number of layers per link, the share of links in all layers and in only one, and the Jaccard overlap of each pair of layers
+
+With `dbht_clusters=True` it also clusters every layer with DBHT in each window and returns the adjusted Rand index between layers and, with `comp_partition=`, against a classification such as sectors. `n_jobs=-1` runs the windows in parallel. `scripts/run_multiplex_dynamic.py` runs it and plots the results. On `Data1.mat` (72 stocks, 213 windows of 156 weeks, four layers, with DBHT), it takes about 2 minutes on 4 cores.
+
 **Differences from the template:**
 - **Similarity:** PMFG and MST layers contain every asset, so the template's node-activity similarity is always 1. `edge_overlap` is added to compare the layers instead.
 - **Hub threshold:** the template used a fixed overlapping degree of 60, which suited its 343-stock data. The default here is the mean plus 2 standard deviations (`z > 2`, as in Battiston et al. 2014), and you can pass any number. With only 20 assets, no stock in `Data.mat` reaches that default, so every stock is classed as a multiplex leaf.
@@ -158,15 +168,16 @@ On the template's own data, the package reproduces the notebook's printed top-10
 
 - **Indexing.** Indices are 0-based. DBHT cluster labels (`T8`) are still 1..K. `dbht()` returns the linkage in SciPy format (`Z`) and in the original MATLAB format (`Z_matlab`).
 - **DBHT linkage rows.** The rows of the SciPy linkage are sorted by height, as SciPy expects. The tree itself is unchanged.
-- **Planarity test.** The PMFG uses `networkx.check_planarity` instead of the MatlabBGL Boyer–Myrvold test. Both give the same answer, so the PMFG is identical.
+- **Planarity test.** MATLAB uses MatlabBGL's compiled Boyer–Myrvold test. Python uses the compiled edge-addition test from the `planarity` package when it is installed, and `networkx.check_planarity` (pure Python, about 20 times slower) when it isn't. `pmfg(W, backend=...)` forces one (`"auto"`, `"planarity"` or `"networkx"`). Planarity is a yes/no property, so all of them give the same PMFG. On `Data1.mat` the two Python backends gave identical PMFGs in all 213 rolling windows, and both matched MATLAB's full-sample PMFG edge for edge.
 - **Leaf ordering.** `get_clusters` uses SciPy's `optimal_leaf_ordering`, which uses MATLAB's `'adjacent'` criterion rather than `'group'`. This only changes the plotted order and the numbering of the clusters in `clusterIDsOrdered`, not which stocks end up together. The adjusted Rand index is unaffected.
 - **Bootstrap seeds.** The bootstrap functions take a `seed` argument so runs can be reproduced. The resamples will differ from MATLAB's `bootstrp`.
 - **Bug fixes.** Three MATLAB bugs are fixed in the port:
   - The `(Time Wtd)` plot label was always shown, because `all(w) == 1/n` was always false.
   - For non-correlation distances such as `'euclidean'`, the similarity `S` was computed from a vector rather than a matrix. It is now `1 / (1 + D)`.
   - In `QIS_Wtd`, the effective sample size is rounded down where it is used as an index, so time-weighted QIS also works when there are more assets than effective observations.
-- **Ties in centrality ranks.** Values equal to 12 significant figures count as tied. MATLAB's `tiedrank` can split an exact tie on floating-point noise. On the sample MST this happens for one pair of stocks (9 and 11), whose hybrid scores swap by 0.004.
-- **Runtime.** A 10,000-sample PMFG bootstrap takes about 9 minutes for 20 stocks.
+- **Ties in centrality ranks.** Values equal to 12 significant figures count as tied. MATLAB's `tiedrank` splits such ties on floating-point noise, so the order it picks is arbitrary. Ties like this are built into the network's shape, for example several leaves on the same hub or mirror-image branches. On the sample MST, stocks 9 and 11 are affected, and their hybrid scores swap by 0.004. On larger networks more stocks are affected (see the second dataset below). The hybrid scores then differ by whole half-rank steps, and the per-window total is unchanged. `matlab_compat` can't reproduce MATLAB's order here (see below).
+- **Kernel densities.** MATLAB's `ksdensity` switches to a faster approximation once (data points) × (evaluation points) exceeds 30,000. `ksdensity` here computes the density exactly by default, with the same bandwidth. With 72 assets (2,556 correlations per window) the two differ by about 1e-4. With 190 values they agree to 1e-15. Set `matlab_compat=True` to reproduce MATLAB's method (see *MATLAB compatibility mode* below).
+- **Runtime.** The PMFG is the slow part, because it runs a planarity test for each candidate edge. With `planarity` installed, a 72-stock PMFG takes about 0.1 s (2 s with networkx), and a 20-stock one about 1 ms (27 ms). For 72 stocks over 213 rolling windows, the PMFG network and DBHT runs together take about 1 minute, against about 5 in MATLAB and 14 with the networkx test.
 
 ### Implementation notes
 
@@ -175,8 +186,39 @@ These choices are needed to match MATLAB exactly. Keep them when changing the co
 - **PMFG edge order.** Edges are added in MATLAB's column-major `find` order with a stable sort, so ties are broken the same way.
 - **DBHT linkage.** DBHT builds merges cluster by cluster, so `matlab_to_scipy_linkage` re-sorts the rows stably by height and relabels them. This is safe because each merge is strictly higher than the merges below it.
 - **Distributions.** `ksdensity` uses MATLAB's default bandwidth, and `prctile` maps to numpy's `method="hazen"`.
+- **DBHT empty bubbles.** In `BubbleCluster8s`, MATLAB computes `Dpm * (Mdjv * diag(1./counts))` with `Mdjv` sparse. For a converging bubble that has no vertices yet, 1/0 = Inf, but the sparse product skips the zero entries, so that bubble's column is 0 rather than NaN. Unassigned vertices that can reach the bubble are then pulled into it at distance 0. The port reproduces this. Without it, DBHT can return fewer clusters: 8 instead of 10 in one window of the second dataset.
+- **Cutting a linkage into k clusters.** `netfilter.clustering.maxclust` follows MATLAB's `cluster(Z, 'maxclust', k)`: it undoes the last k − 1 merges in the order they were made, so it always returns exactly k clusters. SciPy's `fcluster(..., 'maxclust')` cuts at a height and returns fewer when heights tie, which is common at the top of a DBHT tree. For DBHT the cut uses the merges in their original construction order (`Z_matlab`).
 - **Multiplex filters.** The MST and PMFG depend only on the order of the values, so layer similarities and distances are shifted to be strictly positive (zeros mean "no edge" in the filter code). For a non-symmetric input, each pair keeps the stronger direction.
 - **Multiplex roles.** A node exactly on a threshold counts as hub or multiplex, and `on_boundary` flags it. A node with no links in any layer gets MPC = NaN and the role `isolated`.
+
+## MATLAB compatibility mode
+
+`matlab_compat` reproduces MATLAB's own numerics where they differ from the exact answer. It's off by default. Turn it on for reproducing figures made with the MATLAB code, such as thesis results:
+
+```python
+nf.set_matlab_compat(True)                 # globally
+with nf.matlab_compat():                   # or for a block
+    res = nf.correlation_analysis_dynamic(...)
+nf.correlation_analysis(..., matlab_compat=True)   # or per call (overrides the global setting)
+```
+
+| What | Default | `matlab_compat=True` |
+|---|---|---|
+| Kernel density (`ksdensity`, `correlation_analysis`, `correlation_analysis_dynamic`) | Exact Gaussian kernel density | MATLAB's fast method when (data points) × (evaluation points) > 30,000. It sums the kernel over the data within 4 bandwidths of each point, plus the first data point above that window (or the largest point if none is above). Below 30,000 MATLAB is exact too |
+| Order of tied centralities in the hybrid score | Ties averaged | Unchanged (see below) |
+
+**How the density method was worked out.** `ksdensity` calls a compiled routine, `matlab.internal.math.univarKDE`, so the method was reverse-engineered by testing against MATLAB R2025b. The switch point is `matlab.internal.math.getBlockSizeForKDE` (30,000). With `matlab_compat`, the port matches MATLAB to about 1e-14:
+- on `Data1.mat`: all 213 rolling windows, 41 points each
+- on 800 synthetic points: the fast method, the exact method, and points far outside the data
+
+The synthetic reference is in `tests/data/matlab_ksdensity.json`. A future MATLAB release could change the routine.
+
+**Why tie order isn't covered.** MATLAB breaks exact ties on the last-digit noise of its own libraries: Intel MKL for eigenvectors, and its own shortest-path code. Python's noise is different. This was tested on `Data1.mat`: ranking on raw values, as MATLAB's `tiedrank` does, matched MATLAB less often than averaging tied ranks:
+- rolling hybrid values differing: 349 with raw ranks, against 266 averaged
+- full-sample MST stocks differing: 23 with raw ranks, against 12 averaged
+- full-sample PMFG stocks differing: 0 with raw ranks, against 2 averaged
+
+None of five LAPACK eigen-solvers reproduced MATLAB's eigenvector noise. MATLAB's iterative eigenvector solver for networks above 100 nodes converges to the same values (to 1e-17), so it adds no further difference. The differences are confined to genuinely tied centralities, always in whole half-rank steps, and each window's total is unchanged.
 
 ## Verification against MATLAB
 
@@ -193,6 +235,19 @@ The port was run side by side with the original MATLAB functions (R2025b) on `Da
 - every rolling-window output
 
 The MATLAB reference values are saved in `tests/data/`, and `tests/test_matlab_reference.py` checks against them. You can re-run the comparison without MATLAB.
+
+**Second dataset (`Data1.mat`, Dec 2026).** The comparison was repeated on a larger file: 72 JSE stocks, 1,006 weekly returns from Mar 2003 to Jun 2022, and 213 rolling windows. These match MATLAB to within about 1e-13:
+- the pre-processed returns
+- the 72 × 72 QIS covariance and correlations
+- the PMFG (186 edges) and MST
+- every weighted and unweighted centrality, including PageRank
+- tree lengths
+- the DBHT clusters and full linkage, on both PMFG and TMFG
+- the Ward and average-linkage clusters
+- the correlation summaries
+- every rolling-window output: tree length, average similarity, correlation histograms, the DBHT clusters in all 213 windows, and the agreement with the sector classification
+
+The DBHT result only matched in every window after the two DBHT fixes above. The remaining differences are both explained in the notes above. The hybrid scores differ on tied centralities (2 stocks on the full-sample PMFG, 12 on the MST, and 266 of 15,336 rolling values), by whole half-rank steps. The densities differ by about 1e-4, because of MATLAB's approximation. These reference values are not stored in the repo, because the dataset is yours.
 
 ## Tests
 
@@ -212,7 +267,5 @@ pytest
 
 ## Possible extensions
 
-- A rolling-window multiplex: `build_multiplex` per window, tracking MPC, roles and edge overlap over time, following the `*_dynamic` pattern in `network.py`.
 - Weighted multiplex measures, such as a strength-based overlapping degree or a weighted participation coefficient.
-- Comparing DBHT clusters across layers, for example with the ARI between layers.
 - A `pyproject.toml` so `netfilter` can be installed with pip. It is currently imported via `sys.path`.

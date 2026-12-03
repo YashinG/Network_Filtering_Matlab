@@ -189,3 +189,77 @@ def test_rolling_windows(data):
 def test_other_distance_metric(data):
     out = nf.get_filtered_network(data["rets"], None, data["names"], "MST", True, False, "euclidean", False)
     assert nx.is_tree(out["g"])
+
+
+def test_maxclust_matches_matlab_with_tied_heights():
+    # MATLAB's cluster(Z,'maxclust',k) undoes the last k-1 merges in row order,
+    # so it gives exactly k clusters even when heights tie; fcluster may not.
+    from scipy.cluster.hierarchy import fcluster
+    from netfilter.clustering import maxclust
+    # 4 leaves: (0,1) at 1, (2,3) at 1, then both joined at 2
+    Z = np.array([[0, 1, 1.0, 2], [2, 3, 1.0, 2], [4, 5, 2.0, 4]])
+    assert maxclust(Z, 3).max() == 3          # undo the last two merges
+    assert fcluster(Z, 3, criterion="maxclust").max() == 2
+    assert nf.adjusted_rand_index(maxclust(Z, 2), [1, 1, 2, 2]) == pytest.approx(1)
+    assert maxclust(Z, 4).tolist() == [1, 2, 3, 4] and maxclust(Z, 1).tolist() == [1, 1, 1, 1]
+
+
+# ------------------------------------------------------------ matlab_compat (ksdensity)
+def _ks_reference():
+    import json
+    M = json.loads((Path(__file__).resolve().parent / "data" / "matlab_ksdensity.json").read_text())
+    k = np.arange(1, 801)
+    x = 0.3 * np.sin(k * 0.7) + 0.2 * np.cos(k**2 * 0.013) + 0.05 * np.sin(k * 3.1)
+    return M, x, np.round(np.arange(-1, 1.00001, 0.05), 10)
+
+
+def test_ksdensity_matlab_compat_matches_matlab():
+    from netfilter.correlation import ksdensity
+    M, x, xi = _ks_reference()
+    f, _ = ksdensity(x, xi, matlab_compat=True)            # 800 x 41 > 30,000: MATLAB's fast method
+    assert np.allclose(f, M["f41"], rtol=1e-12, atol=1e-15)
+    f, _ = ksdensity(x[:700], xi[:40], matlab_compat=True)  # 700 x 40 <= 30,000: exact, as in MATLAB
+    assert np.allclose(f, M["f30"], rtol=1e-12, atol=1e-15)
+    f, _ = ksdensity(x, np.tile([-1, 0.95, 2], 14), matlab_compat=True)  # points far outside the data
+    assert np.allclose(f[:3], M["f3"], rtol=1e-12, atol=0)
+
+
+def test_ksdensity_default_is_exact_and_switch_works():
+    from netfilter.correlation import ksdensity
+    M, x, xi = _ks_reference()
+    f, _ = ksdensity(x, xi)
+    bw = M["bw"]
+    exact = np.exp(-0.5 * ((xi[:, None] - x[None, :]) / bw) ** 2).sum(1) / (x.size * bw * np.sqrt(2 * np.pi))
+    assert np.allclose(f, exact, rtol=1e-13, atol=1e-16)
+    assert not np.allclose(f, M["f41"], rtol=1e-8, atol=1e-10)        # MATLAB's fast method differs
+    with nf.matlab_compat():
+        assert nf.get_matlab_compat()
+        g, _ = ksdensity(x, xi)
+        h, _ = ksdensity(x, xi, matlab_compat=False)                   # per-call setting wins
+    assert not nf.get_matlab_compat()
+    assert np.allclose(g, M["f41"], rtol=1e-12, atol=1e-15) and np.allclose(h, exact, rtol=1e-13, atol=1e-16)
+
+
+def test_correlation_analysis_passes_matlab_compat(data):
+    out0 = nf.correlation_analysis(data["rets"], None, data["names"], True, False, "Normal",
+                                   np.linspace(-1, 1, 200))
+    out1 = nf.correlation_analysis(data["rets"], None, data["names"], True, False, "Normal",
+                                   np.linspace(-1, 1, 200), matlab_compat=True)
+    # 190 correlations x 200 points = 38,000 > 30,000, so the two methods differ slightly
+    assert not np.array_equal(out0["corrFi"], out1["corrFi"])
+    assert np.allclose(out0["corrFi"], out1["corrFi"], atol=1e-3)
+
+
+@pytest.mark.skipif(nf.filters._planarity is None, reason="planarity package not installed")
+def test_pmfg_backends_agree():
+    """The compiled and networkx planarity tests give the same PMFG, ties included."""
+    rng = np.random.default_rng(1)
+    for k in range(20):
+        n = int(rng.integers(8, 50))
+        X = rng.standard_normal((150, n)) @ rng.standard_normal((n, n)) * 0.3 + rng.standard_normal((150, n))
+        C = np.corrcoef(X.T)
+        if k % 2:
+            C = np.round(C, 1) + 1.5  # many tied weights
+        np.testing.assert_array_equal(nf.pmfg(C, backend="planarity"), nf.pmfg(C, backend="networkx"))
+    with pytest.raises(ValueError):
+        nf.pmfg(C, backend="boost")
