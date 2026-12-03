@@ -786,7 +786,9 @@ def build_multiplex_dynamic(returns, dates, weights, window, step, names, layers
     With ``dbht_clusters=True`` each matrix layer is also clustered with DBHT
     (PMFG), and the clusterings are compared with each other and, if given,
     with ``comp_partition`` (one or more label vectors, e.g. sector codes) by
-    the adjusted Rand index. ``n_jobs > 1`` runs windows in parallel processes.
+    the adjusted Rand index. ``n_jobs > 1`` (or ``-1`` for all cores) runs windows
+    in parallel processes; on Windows and macOS the calling script must then
+    run under ``if __name__ == "__main__":``.
 
     Returns
     -------
