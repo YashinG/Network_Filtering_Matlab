@@ -150,7 +150,8 @@ def build_multiplex_timescales(returns, dates, names, scales=("W", "M"), measure
     measure : a built-in measure name or a :class:`netfilter.multiplex.Layer`
         (its name is replaced by the time-scale name).
     ewma_alpha : EWMA decay for the time weights, a float used at every scale
-        or a dict ``{scale: alpha}``. The decay is per period, so the same
+        or a dict ``{scale: alpha}`` keyed by
+        code ('M'), name ('monthly') or 'native'; unknown keys raise an error. The decay is per period, so the same
         alpha discounts monthly data much faster in calendar time than weekly
         data; 0 (equal weights) is the default.
     min_periods : warn when a scale has fewer periods than this
@@ -170,6 +171,20 @@ def build_multiplex_timescales(returns, dates, names, scales=("W", "M"), measure
     native = infer_frequency(dates)
     if min_periods is None:
         min_periods = p
+    alphas = None
+    if isinstance(ewma_alpha, dict):
+        # keys may be codes ('M'), labels ('monthly') or 'native'
+        labels = {v[1]: k for k, v in SCALES.items()}
+        alphas = {}
+        for key, val in ewma_alpha.items():
+            k = str(key)
+            if k.lower() == "native":
+                c = native
+            elif k.lower() in labels:
+                c = labels[k.lower()]
+            else:
+                c = _check_scale(k)
+            alphas[c] = val
     out = {"layers": {}, "matrix": {}, "adjacency": {}, "specs": {}, "scales": {}}
     seen = set()
     for s in scales:
@@ -188,8 +203,7 @@ def build_multiplex_timescales(returns, dates, names, scales=("W", "M"), measure
         if R.shape[0] < min_periods:
             warnings.warn(f"{label}: only {R.shape[0]} periods for {p} assets; the "
                           "dependence estimates (and the network) will be noisy", stacklevel=2)
-        alpha = ewma_alpha.get(code, ewma_alpha.get(label, 0.0)) if isinstance(ewma_alpha, dict) \
-            else ewma_alpha
+        alpha = alphas.get(code, 0.0) if alphas is not None else ewma_alpha
         w, _ = ewma_weights(R.shape[0], alpha)
         if isinstance(measure, Layer):
             spec = Layer(label, measure.source, measure.kind, measure.network_filter,

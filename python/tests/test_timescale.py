@@ -29,11 +29,16 @@ def data():
 def test_infer_frequency(daily, data):
     assert nf.infer_frequency(daily[1]) == "D"
     assert nf.infer_frequency(data["dates"]) == "W"
-    assert nf.infer_frequency(pd.date_range("2000-01-31", periods=24, freq="ME")) == "M"
-    assert nf.infer_frequency(pd.date_range("2000-03-31", periods=12, freq="QE")) == "Q"
+    assert nf.infer_frequency(pd.date_range("2000-01-31", periods=24, freq=MONTH_END)) == "M"
+    assert nf.infer_frequency(pd.date_range("2000-03-31", periods=12, freq=QUARTER_END)) == "Q"
 
 
-@pytest.mark.parametrize("freq,rule", [("W", "W-SUN"), ("M", "ME"), ("Q", "QE")])
+# offset objects rather than 'ME'/'QE' strings, which need pandas >= 2.2
+MONTH_END = pd.offsets.MonthEnd()
+QUARTER_END = pd.offsets.QuarterEnd(startingMonth=12)
+
+
+@pytest.mark.parametrize("freq,rule", [("W", "W-SUN"), ("M", MONTH_END), ("Q", QUARTER_END)])
 def test_simple_returns_compound(daily, freq, rule):
     rets, dates = daily
     R, d, n = nf.resample_returns(rets, dates, freq, drop_incomplete=False)
@@ -51,7 +56,7 @@ def test_log_returns_sum(daily):
     rets, dates = daily
     lr = np.log1p(rets)
     R, _, _ = nf.resample_returns(lr, dates, "M", return_type="log", drop_incomplete=False)
-    ref = pd.DataFrame(lr, index=dates).resample("ME").sum()
+    ref = pd.DataFrame(lr, index=dates).resample(MONTH_END).sum()
     np.testing.assert_allclose(R, ref.values, rtol=1e-12)
     # summing log returns and compounding simple returns agree
     S, _, _ = nf.resample_returns(rets, dates, "M", drop_incomplete=False)
@@ -116,9 +121,23 @@ def test_timescales_warns_and_custom_layer(data):
         m = nf.build_multiplex_timescales(data["rets"], data["dates"], data["names"],
                                           scales=("M", "Q"),
                                           measure=Layer("x", "kendall", network_filter="MST"),
-                                          ewma_alpha={"M": 0.02})
+                                          ewma_alpha={"monthly": 0.02})
     assert list(m["layers"]) == ["monthly", "quarterly"]
     assert m["layers"]["monthly"].number_of_edges() == len(data["names"]) - 1
     w = m["scales"]["monthly"]["weights"]
     assert w[-1] > w[0] and np.allclose(m["scales"]["quarterly"]["weights"],
                                         m["scales"]["quarterly"]["weights"][0])
+
+
+def test_ewma_alpha_keys(data):
+    kw = dict(scales=("native", "M"), shrinkage=False)
+    a = nf.build_multiplex_timescales(data["rets"], data["dates"], data["names"],
+                                      ewma_alpha={"native": 0.02}, **kw)
+    b = nf.build_multiplex_timescales(data["rets"], data["dates"], data["names"],
+                                      ewma_alpha={"W": 0.02}, **kw)
+    w = a["scales"]["weekly"]["weights"]
+    assert w[-1] > w[0]
+    np.testing.assert_allclose(w, b["scales"]["weekly"]["weights"])
+    with pytest.raises(ValueError, match="Unknown"):
+        nf.build_multiplex_timescales(data["rets"], data["dates"], data["names"],
+                                      ewma_alpha={"fortnightly": 0.02}, **kw)

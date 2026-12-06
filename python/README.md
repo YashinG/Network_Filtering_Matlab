@@ -182,7 +182,7 @@ mplex["scales"]["monthly"]["n_obs"]                     # native observations in
 - `drop_incomplete=True` drops a first or last period that holds fewer observations than every interior period, such as a month that the data only partly covers.
 - The native frequency is inferred from the median gap between dates (`infer_frequency`). Asking for a scale finer than the native one raises an error.
 - `measure` is a built-in name or a `Layer`, whose own filter and parameters are used. The other arguments (`standardise`, `remove_market_mode`, `shrinkage`) are passed to `build_multiplex` for every scale.
-- `ewma_alpha` is a float or a `{scale: alpha}` dict. The decay is per period, so one alpha discounts monthly data much faster in calendar time than weekly data. The default is equal weights.
+- `ewma_alpha` is a float or a `{scale: alpha}` dict, keyed by code (`"M"`), name (`"monthly"`) or `"native"`. The decay is per period, so one alpha discounts monthly data much faster in calendar time than weekly data. The default is equal weights.
 - Coarser scales have far fewer observations. A warning is raised when a scale has fewer periods than assets (`min_periods`). With 199 weekly returns there are 45 complete months and 14 complete quarters for 20 stocks, so the quarterly layer is mostly noise and QIS shrinkage matters there.
 
 Or run `python scripts/run_multiplex_timescales.py`, which saves tables and figures to `results/multiplex_timescales/`.
