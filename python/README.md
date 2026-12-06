@@ -164,6 +164,29 @@ With `dbht_clusters=True` it also clusters every layer with DBHT in each window 
 
 On the template's own data, the package reproduces the notebook's printed top-10 lists, its layer similarities and its cartography counts. `tests/test_multiplex.py` checks this when `MULTIPLEX_TEMPLATE_DATA` points to that repo's `data/` folder.
 
+### Time-scale multiplex
+
+`netfilter.timescale` builds a multiplex whose layers are **time scales**: the same measure and filter (Pearson PMFG by default) applied to returns sampled weekly, monthly, quarterly and so on. The layers then differ only in the sampling frequency, so the multiplex measures show which links persist across horizons.
+
+```python
+data = nf.load_data()                                  # weekly returns
+R, dates, n_obs = nf.resample_returns(data["rets"], data["dates"], "M")   # monthly
+
+mplex = nf.build_multiplex_timescales(data["rets"], data["dates"], data["names"],
+                                      scales=("native", "M", "Q"))       # weekly, monthly, quarterly
+res = nf.multiplex_analysis(mplex["layers"], sectors)
+mplex["scales"]["monthly"]["n_obs"]                     # native observations in each month
+```
+
+- `resample_returns(returns, dates, freq, return_type="simple", input_kind="returns", drop_incomplete=True)` aggregates into non-overlapping calendar periods (`"D"`, `"W"`, `"M"`, `"Q"`, `"Y"`). Simple returns are compounded, `prod(1 + r) - 1`. Log returns (`return_type="log"`) are summed. With `input_kind="prices"`, the last price in each period is used and the return is taken between consecutive period ends. Each period is labelled with its last observed date. Weeks end on Sunday, as in pandas.
+- `drop_incomplete=True` drops a first or last period that holds fewer observations than every interior period, such as a month that the data only partly covers.
+- The native frequency is inferred from the median gap between dates (`infer_frequency`). Asking for a scale finer than the native one raises an error.
+- `measure` is a built-in name or a `Layer`, whose own filter and parameters are used. The other arguments (`standardise`, `remove_market_mode`, `shrinkage`) are passed to `build_multiplex` for every scale.
+- `ewma_alpha` is a float or a `{scale: alpha}` dict, keyed by code (`"M"`), name (`"monthly"`) or `"native"`. The decay is per period, so one alpha discounts monthly data much faster in calendar time than weekly data. The default is equal weights.
+- Coarser scales have far fewer observations. A warning is raised when a scale has fewer periods than assets (`min_periods`). With 199 weekly returns there are 45 complete months and 14 complete quarters for 20 stocks, so the quarterly layer is mostly noise and QIS shrinkage matters there.
+
+Or run `python scripts/run_multiplex_timescales.py`, which saves tables and figures to `results/multiplex_timescales/`.
+
 ## Differences from the MATLAB version
 
 - **Indexing.** Indices are 0-based. DBHT cluster labels (`T8`) are still 1..K. `dbht()` returns the linkage in SciPy format (`Z`) and in the original MATLAB format (`Z_matlab`).
@@ -264,6 +287,7 @@ pytest
 - Each DBHT linkage is valid and reproduces the DBHT clusters.
 - The centralities match networkx.
 - The adjusted Rand index matches a hand-worked example.
+- Time-scale resampling matches pandas `resample` (compounded simple returns, summed log returns, period-end prices), and the native-scale layer equals a plain one-layer multiplex.
 
 ## Possible extensions
 

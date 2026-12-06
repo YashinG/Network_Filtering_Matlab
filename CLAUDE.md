@@ -13,7 +13,7 @@ This repo holds MATLAB code for network filtering (MST/PMFG), DBHT clustering, a
 ```bash
 cd python
 pip install -r requirements.txt
-pytest -W ignore::DeprecationWarning          # 70 tests; 2 skip without the template data
+pytest -W ignore::DeprecationWarning          # 81 tests; 2 skip without the template data
 MULTIPLEX_TEMPLATE_DATA=/path/to/ngozzi/multiplex/data pytest   # also runs the template checks
 python scripts/run_multiplex.py               # figures and tables go to python/results/ (gitignored)
 ```

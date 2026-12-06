@@ -17,6 +17,7 @@ from .options import get_matlab_compat, matlab_compat, set_matlab_compat
 from . import multiplex
 from .multiplex import (BUILTIN_MEASURES, Layer, build_multiplex, build_multiplex_dynamic,
                         multiplex_analysis)
+from .timescale import build_multiplex_timescales, infer_frequency, resample_returns
 
 __all__ = [
     "ewma_weights", "cov_weighted", "qis_weighted", "cov_to_corr", "corr_to_dist",
@@ -25,5 +26,6 @@ __all__ = [
     "adjusted_rand_index", "get_clusters", "get_clusters_dynamic", "correlation_analysis",
     "correlation_analysis_dynamic", "bootstrap_network", "bootstrap_dbht", "load_data",
     "to_pajek", "multiplex", "build_multiplex", "build_multiplex_dynamic", "multiplex_analysis", "Layer", "BUILTIN_MEASURES",
+    "resample_returns", "infer_frequency", "build_multiplex_timescales",
     "matlab_compat", "set_matlab_compat", "get_matlab_compat",
 ]
